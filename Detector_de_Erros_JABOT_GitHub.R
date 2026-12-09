@@ -596,18 +596,18 @@ determinadores <- as.data.frame(table(herbario_total$detby))
 
 ## Taxonomia
 
+#Os testes dessa seção se baseiam na taxonomia do Reflora. O arquivo `taxon.txt` contém a lista oficial de espécies e pode ser baixado neste [link](https://ipt.jbrj.gov.br/jbrj/resource?r=lista_especies_flora_brasil). As atualizações no Reflora são mensais, então convém baixar de novo com certa frequência.
+
 ### Espécies registradas no Jabot
 
 
 # Espécies registradas no Jabot
 especies <- herbario_total %>%
   filter(sp2 == "" | is.na(sp2) == TRUE) %>% # Remove subespécies e variedades
-  select(., c( family, genus, sp1, author1)) %>%
-  mutate(species = paste(genus, sp1, sep = " "), .before = 2, .keep = "unused") %>%
+  select(family, genus, sp1, author1) %>%
   distinct() %>%
-  filter(species != "" & species != " ") %>%
-  arrange(family, species) %>%
-  .[grep("[[:alpha:]] [[:alpha:]]", .$species),]
+  filter(sp1 != "") %>%
+  arrange(family, genus, sp1)
 
 
 ### Família escrita sem o sufixo -aceae
@@ -615,7 +615,7 @@ especies <- herbario_total %>%
 
 # Família escrita sem o sufixo -aceae
 FAMILIA_SEM_ACEAE <- herbario_total %>%
-  filter(., grepl("ACEAE$", herbario_total$family) == FALSE)
+  filter(grepl("ACEAE$", herbario_total$family) == FALSE)
 
 
 ### Gêneros sem família
@@ -635,6 +635,8 @@ EPITETO_SEM_GENERO <- herbario_total %>%
 
 
 ### Gêneros duplicados em diferentes famílias
+
+#O sistema de verificação do Jabot provavelmente vai mostrar um número maior de erros neste teste, uma vez que ele tem acesso a táxons que não estão associados a nenhuma exsicata registrada.
 
 
 # Gêneros duplicados em diferentes famílias
@@ -658,15 +660,17 @@ ESPECIES_SEM_AUTOR <- especies %>%
 
 
 # Espécies com mais de um autor
-ESPECIES_COM_MAIS_DE_UM_AUTOR <- especies[duplicated(especies$species) == TRUE |duplicated(especies$species, fromLast = TRUE) == TRUE,]
+ESPECIES_COM_MAIS_DE_UM_AUTOR <- especies[duplicated(especies, by = c("genus", "sp1")) == TRUE |duplicated(especies, by = c("genus", "sp1"), fromLast = TRUE) == TRUE,]
 
 
 ### Identifica espécies com nome potencialmente errado
 
+#Este teste analisa todos os nomes de espécie na planilha importada do Jabot. A função `adist()` compara os nomes par a par e cria uma matriz de diferenças entre eles. Nomes que diferem em até três caracteres são marcados como potenciais erros. Essa função pode ser bem lenta se o número de nomes a serem comparados for muito grande.
+
 
 # Identifica espécies com nome potencialmente errado
-nomes_especies_jabot <- unique(especies$species)
-d <- as.matrix(adist(unique(especies$species))) #Esta linha demora alguns minutos
+nomes_especies_jabot <- paste(especies$genus, especies$sp1, sep = " ")
+d <- as.matrix(adist(nomes_especies_jabot)) #Esta linha demora alguns minutos
 pares <- which(d <= 3 & lower.tri(d), arr.ind = TRUE)
 pares_df <- data.frame(i = pares[,1],
                        j = pares[,2],
@@ -681,10 +685,12 @@ NOMES_QUE_DIFEREM_EM_3_DIGITOS <- subset(pares_df, dist == 3)#Baixa probabilidad
 
 ### Identifica nomes diferentes dos válidos
 
+Este bloco compara os nomes de famílias, gêneros e espécies associados aos registros no banco de dados com a lista de nomes registrados em três bases de dados: o [Reflora](https://ipt.jbrj.gov.br/jbrj/resource?r=lista_especies_flora_brasil), o [World Checklist of Vascular Plants](https://sftp.kew.org/pub/data-repositories/WCVP/) e o [Bryophyte Nomenclator](https://www.checklistbank.org/dataset/170394/download). O Reflora foca na taxonomia das espécies que ocorrem no Brasil, e é uma referência nacional. Não obstante, taxa de outras partes do mundo raramente constam nos registros deles. Isso faz com que esses nomes sejam contados junto com os nomes incorretos neste teste. O World Checklist of Vascular Plants e o Bryophyte Nomenclator têm listas mais abrangentes para plantas vasculares e avasculares, respectivamente. Por essa razão, optei por testar os nomes registrados nas três bases de dados.
+
 #### Comparação com o REFLORA
 
 
-REFLORA <- read_tsv("dwca-lista_especies_flora_brasil-v393.432/taxon.txt",
+REFLORA <- read_tsv("dwca-lista_especies_flora_brasil-v393.433/taxon.txt",
                     col_names = TRUE)
 
 # Famílias válidas
@@ -707,8 +713,6 @@ generos_validos_REFLORA <- REFLORA %>%
   select(., c(12:17,21,24))
 
 # Gêneros registrados no herbário
-generos <- sort(unique(herbario_total$genus))
-
 generos <- herbario_total %>%
   select(family, genus) %>%
   distinct() %>%
@@ -721,16 +725,68 @@ GENEROS_AUSENTES_REFLORA <- generos[generos$genus %in% sort(generos_validos_REFL
 
 # Espécies válidas
 especies_validas_REFLORA <- REFLORA %>%
-  filter(., taxonomicStatus == "NOME_ACEITO") %>%
-  filter(., taxonRank == "ESPECIE") %>%
-  mutate(., species = paste(genus, specificEpithet, sep = " ")) %>%
-  mutate(., author1 = scientificNameAuthorship) %>%
-  select(., family, species, author1) %>%
+  filter(taxonomicStatus == "NOME_ACEITO") %>%
+  filter(taxonRank == "ESPECIE") %>%
+  rename(sp1 = specificEpithet,
+         author1 = scientificNameAuthorship) %>%
+  select(family, genus, sp1, author1) %>%
   mutate(family = toupper(family)) %>%
-  arrange(family, species)
+  arrange(family, genus)
 
 # Espécies ausentes no Reflora
-ESPECIES_AUSENTES_REFLORA <- anti_join(especies[,c(1:2)], especies_validas_REFLORA[,c(1:2)])
+ESPECIES_AUSENTES_REFLORA <- anti_join(especies[,c(1:3)], especies_validas_REFLORA[,c(1:3)])
+
+# Táxons infraespecíficos válidos
+infraespecifico_valido_REFLORA <- REFLORA %>%
+  filter(taxonomicStatus == "NOME_ACEITO") %>%
+  filter(taxonRank %in% c("SUB_ESPECIE", "VARIEDADE", "FORMA")) %>%
+  select("family",
+         "genus",
+         "specificEpithet",
+         "taxonRank",
+         "infraspecificEpithet",
+         "scientificNameAuthorship") %>%
+  arrange(family, genus, specificEpithet, infraspecificEpithet) %>%
+  rename(sp1 = specificEpithet,
+         rank1 = taxonRank,
+         sp2 = infraspecificEpithet,
+         author2 = scientificNameAuthorship) %>%
+  mutate(family = toupper(family)) %>%
+  mutate(
+    rank1 = case_when(
+      rank1 == "VARIEDADE" ~ "var.",
+      rank1 == "SUB_ESPECIE" ~ "ssp.",
+      rank1 == "FORMA" ~ "f.",
+      TRUE ~ rank1)) %>%
+  distinct()
+
+# Táxons infraespecíficos registrados no herbário
+infraespecifico <- herbario_total %>%
+  select(family, genus, sp1, rank1, sp2, author2) %>%
+  filter(sp2 != "") %>%
+  distinct() %>%
+  arrange(family, genus, sp1, sp2)
+
+# Táxons infraespecíficos ausentes no Reflora
+INFRAESPECIFICO_AUSENTE_REFLORA <- anti_join(infraespecifico[,c(1:5)], infraespecifico_valido_REFLORA[,c(1:5)])
+
+# Rank infraespecífico diferente do Reflora
+RANK_INFRAESPECIFICO_DIFERENTE_REFLORA <- infraespecifico %>%
+  inner_join(
+    infraespecifico_valido_REFLORA,
+    by = c("family",
+           "genus",
+           "sp1",
+           "sp2")) %>%
+  rename(rank_herbario = rank1.x,
+         rank_REFLORA = rank1.y) %>%
+  rename(author2_herbario = author2.x,
+         author2_REFLORA = author2.y) %>%
+  mutate(rank_REFLORA = case_when(rank_REFLORA == "subsp." ~ "ssp.",
+                                  TRUE ~ rank_REFLORA)) %>%
+  filter(rank_herbario != rank_REFLORA) %>%
+  arrange(family, genus, sp1, sp2) %>%
+  select(family, genus, sp1, rank_herbario, rank_REFLORA, sp2, author2_herbario, author2_REFLORA)
 
 
 ##### Sinônimos REFLORA
@@ -738,23 +794,29 @@ ESPECIES_AUSENTES_REFLORA <- anti_join(especies[,c(1:2)], especies_validas_REFLO
 
 # Sinônimos segundo a lista do REFLORA
 sinonimias_reflora <- REFLORA %>%
-  filter(., taxonomicStatus == "SINONIMO") %>%
-  filter(., taxonRank == "ESPECIE") %>%
-  mutate(., species = paste(genus, specificEpithet, sep = " ")) %>%
-  mutate(., author1 = scientificNameAuthorship) %>%
-  select(., family, species, author1) %>%
+  filter(taxonomicStatus == "SINONIMO") %>%
+  filter(taxonRank == "ESPECIE") %>%
+  rename(sp1 = specificEpithet) %>%
+  rename(author1 = scientificNameAuthorship) %>%
+  select(family, genus, sp1, author1) %>%
   mutate(family = toupper(family)) %>%
-  arrange(family, species)
+  arrange(family, genus, sp1)
 
-SINONIMOS_REFLORA <- inner_join(especies[,c(1:2)], sinonimias_reflora[,c(1:2)])
+SINONIMOS_REFLORA <- inner_join(especies[,c(1:3)], sinonimias_reflora[,c(1:3)])
 
 
-#### Comparação com o World Checklist of Vascular Plants
+#### Comparação com o World Checklist of Vascular Plants e Bryophyte Nomenclator
 
 
 # Importa nomes do WCVP
 WCVP <- fread("wcvp/wcvp_names.csv") %>%
-  select("taxon_rank", "taxon_status", "family", "genus", "taxon_name", "taxon_authors")
+  select("taxon_rank",
+         "taxon_status",
+         "family",
+         "genus",
+         "species",
+         "infraspecies",
+         "taxon_authors")
 
 # Importa nomes do Bryophyte Nomenclator e ajusta nomes das colunas
 bryo_nomenclator <- fread("4839627f-55a2-417a-88c8-ef2541ba8f20/Taxon.tsv") %>%
@@ -763,31 +825,27 @@ bryo_nomenclator <- fread("4839627f-55a2-417a-88c8-ef2541ba8f20/Taxon.tsv") %>%
          "dwc:family",
          "dwc:genericName",
          "dwc:specificEpithet",
+         "dwc:infraspecificEpithet",
          "dwc:scientificNameAuthorship") %>%
   rename(taxon_rank = "dwc:taxonRank",
          taxon_status = "dwc:taxonomicStatus",
          family = "dwc:family",
          genus = "dwc:genericName",
-         taxon_name = "dwc:specificEpithet",
+         species = "dwc:specificEpithet",
+         infraspecies = "dwc:infraspecificEpithet",
          taxon_authors = "dwc:scientificNameAuthorship") %>%
   mutate(taxon_rank = str_to_title(taxon_rank),
-         taxon_status = str_to_title(taxon_status),
-         taxon_name = paste(genus, taxon_name, sep = " ")) %>%
-  filter(family != "") %>%
-  arrange(family, taxon_name)
+         taxon_status = str_to_title(taxon_status)) %>%
+  filter(family != "")
 
-
-WCVP_bryo_nome <- rbind(WCVP, bryo_nomenclator)
+WCVP_bryo_nome <- rbind(WCVP, bryo_nomenclator) %>%
+  arrange(family, genus, species, infraspecies)
 
 # Famílias válidas
 familias_validas_WCVP_bryo_nome <- WCVP_bryo_nome  %>%
   filter(taxon_status == "Accepted") %>%
   select(family) %>%
-  distinct() %>%
-  arrange(family)
-
-# Famílias registradas no herbário
-familias <- sort(unique(herbario_total$family))
+  distinct()
 
 # Famílias ausentes no WCVP_bryo_nome
 FAMILIAS_AUSENTES_WCVP_bryo_nome <- familias[familias %in% sort(toupper(familias_validas_WCVP_bryo_nome$family)) == FALSE] %>%
@@ -797,17 +855,7 @@ FAMILIAS_AUSENTES_WCVP_bryo_nome <- familias[familias %in% sort(toupper(familias
 generos_validos_WCVP_bryo_nome <- WCVP_bryo_nome  %>%
   filter(taxon_status == "Accepted") %>%
   select(family, genus) %>%
-  distinct() %>%
-  arrange(family, genus)
-
-# Gêneros registrados no herbário
-generos <- sort(unique(herbario_total$genus))
-
-generos <- herbario_total %>%
-  select(family, genus) %>%
-  distinct() %>%
-  filter(genus != "") %>%
-  arrange(family, genus)
+  distinct()
 
 # Gêneros ausentes no WCVP_bryo_nome
 GENEROS_AUSENTES_WCVP_bryo_nome <- generos[generos$genus %in% sort(generos_validos_WCVP_bryo_nome$genus) == FALSE, ] %>%
@@ -816,15 +864,72 @@ GENEROS_AUSENTES_WCVP_bryo_nome <- generos[generos$genus %in% sort(generos_valid
 # Espécies válidas
 especies_validas_WCVP_bryo_nome <- WCVP_bryo_nome %>%
   filter(taxon_status == "Accepted") %>%
-  filter(., taxon_rank == "Species") %>%
-  mutate(., species = taxon_name) %>%
-  mutate(., author1 = taxon_authors) %>%
-  select(., family, species, author1) %>%
+  filter(taxon_rank == "Species") %>%
+  rename(sp1 = species) %>%
+  rename(author1 = taxon_authors) %>%
+  select(family, genus, sp1, author1) %>%
   mutate(family = toupper(family)) %>%
-  arrange(family, species)
+  arrange(family, genus, sp1)
 
 # Espécies ausentes no WCVP_bryo_nome
-ESPECIES_AUSENTES_WCVP_bryo_nome <- anti_join(especies[,c(1:2)], especies_validas_WCVP_bryo_nome[,c(1:2)])
+ESPECIES_AUSENTES_WCVP_bryo_nome <- anti_join(especies[,c(1:3)], especies_validas_WCVP_bryo_nome[,c(1:3)])
+
+# Clados infraespecíficos válidos
+infraespecifico_valido_WCVP_bryo_nome <- WCVP_bryo_nome %>%
+  filter(taxon_status == "Accepted") %>%
+  filter(infraspecies != "") %>%
+  rename(sp1 = species) %>%
+  rename(sp2 = infraspecies) %>%
+  rename(author2 = taxon_authors) %>%
+  rename(rank1 = taxon_rank) %>%
+  select(family, genus, sp1, rank1, sp2, author2) %>%
+  mutate(family = toupper(family)) %>%
+  arrange(family, genus, sp1) %>%
+  mutate(
+    rank1 = case_when(
+      rank1 == "Variety" ~ "var.",
+      rank1 == "Subspecies" ~ "ssp.",
+      rank1 == "Form" ~ "f.",
+      TRUE ~ rank1))
+
+# Clados infraespecíficos ausentes no WCVP_bryo_nome
+INFRAESPECIFICO_AUSENTE_WCVP_bryo_nome <- anti_join(infraespecifico[,c(1:5)], infraespecifico_valido_WCVP_bryo_nome[,c(1:5)])
+
+# Rank infraespecífico diferente do WCVP e Bryophyte Nomenclator
+RANK_INFRAESPECIFICO_DIFERENTE_WCVP_bryo_nome <- infraespecifico %>%
+  inner_join(
+    infraespecifico_valido_WCVP_bryo_nome,
+    by = c("family",
+           "genus",
+           "sp1",
+           "sp2")) %>%
+  rename(rank_herbario = rank1.x,
+         rank_WCVP_bryo_nome = rank1.y) %>%
+  rename(author2_herbario = author2.x,
+         author2_WCVP_bryo_nome = author2.y) %>%
+  filter(rank_herbario != rank_WCVP_bryo_nome) %>%
+  arrange(family, genus, sp1, sp2) %>%
+  select(family, genus, sp1, rank_herbario, rank_WCVP_bryo_nome, sp2, author2_herbario, author2_WCVP_bryo_nome)
+
+##### Sinônimos WCVP
+
+
+# Sinônimos segundo a lista do WCVP
+sinonimias_WCVP_bryo_nome <- WCVP_bryo_nome %>%
+  filter(taxon_status == "Synonym") %>%
+  filter(taxon_rank == "Species") %>%
+  rename(sp1 = species) %>%
+  rename(author1 = taxon_authors) %>%
+  select(family, genus, sp1, author1) %>%
+  mutate(family = toupper(family)) %>%
+  arrange(family, genus)
+
+SINONIMOS_WCVP_bryo_nome <- inner_join(especies[,c(1:3)],
+                                       sinonimias_WCVP_bryo_nome[,c(1:3)])
+
+
+#### Comparação com o Reflora, WCVP e Bryophyte nomenclator simultaneamente
+
 
 # Famílias ausentes no Reflora e no WCVP_bryo_nome simultaneamente
 FAMILIAS_AUSENTES_AMBOS <- intersect(FAMILIAS_AUSENTES_REFLORA, FAMILIAS_AUSENTES_WCVP_bryo_nome)
@@ -835,44 +940,35 @@ GENEROS_AUSENTES_AMBOS <- intersect(GENEROS_AUSENTES_REFLORA, GENEROS_AUSENTES_W
 # Espécies ausentes no Reflora e no WCVP simultaneamente
 ESPECIES_AUSENTES_AMBOS <- intersect(ESPECIES_AUSENTES_REFLORA, ESPECIES_AUSENTES_WCVP_bryo_nome)
 
+# Clados infraespecíficos ausentes no Reflora e no WCVP simultaneamente
+INFRAESPECIFICO_AUSENTE_AMBOS <- intersect(INFRAESPECIFICO_AUSENTE_REFLORA, INFRAESPECIFICO_AUSENTE_WCVP_bryo_nome)
+
+
 ### Identifica autores com nome diferente do Reflora
 
 
 # Autores diferentes do REFLORA
 AUTORES_DIFERENTES_REFLORA <- semi_join(especies, especies_validas_REFLORA,
-                                        by = "species") %>%
+                                        by = c("genus", "sp1")) %>%
   rename(autor_herbario = author1) %>%
   left_join(., especies_validas_REFLORA) %>%
   rename(autor_REFLORA = author1) %>%
   filter(autor_herbario != autor_REFLORA)
 
 
-##### Sinônimos WCVP
-
-
-# Sinônimos segundo a lista do WCVP
-sinonimias_WCVP <- WCVP %>%
-  filter(., taxon_status == "Synonym") %>%
-  filter(., taxon_rank == "Species") %>%
-  mutate(., species = taxon_name) %>%
-  mutate(., author1 = taxon_authors) %>%
-  select(., family, species, author1) %>%
-  mutate(family = toupper(family)) %>%
-  arrange(family, species)
-
-SINONIMOS_WCVP <- inner_join(especies[,c(1:2)], sinonimias_WCVP[,c(1:2)])
-
 
 ### Identifica autores com nome diferente do WCVP
 
 
-# Autores diferentes do WCVP
-AUTORES_DIFERENTES_WCVP <- semi_join(especies, especies_validas_WCVP_bryo_nome,
-                                     by = "species") %>%
+# Autores diferentes do WCVP e Bryophyte Nomenclator
+AUTORES_DIFERENTES_WCVP_bryo_nome <- semi_join(especies,
+                                               especies_validas_WCVP_bryo_nome,
+                                               by = c("genus", "sp1")) %>%
   rename(autor_herbario = author1) %>%
   left_join(., especies_validas_WCVP_bryo_nome) %>%
-  rename(autor_WCVP = author1) %>%
-  filter(autor_herbario != autor_WCVP)
+  rename(autor_WCVP_bryo_nome = author1) %>%
+  filter(autor_herbario != autor_WCVP_bryo_nome)
+
 
 
 ## Coordenadas Geográficas

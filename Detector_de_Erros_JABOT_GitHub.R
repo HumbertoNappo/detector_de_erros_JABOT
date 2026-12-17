@@ -250,6 +250,95 @@ COLETOR_50_ANOS <- herbario_total %>%
   arrange(collector, collyy)
 
 
+
+### Cronologia do coletor incongruente
+
+# Cronologia incongruente
+min_registros <- 20
+n_vizinhos <- 5
+diferenca_minima <- 5
+
+# Prepara os dados
+cronologia <- herbario_total %>%
+  filter(!is.na(collector),
+         collector != "",
+         !is.na(number),
+         grepl("^[0-9]+$", as.character(number)),
+         !is.na(collyy)) %>%
+  mutate(numero_coleta = as.numeric(number),
+         ano_coleta = as.numeric(collyy)) %>%
+  filter(!is.na(numero_coleta),
+         !is.na(ano_coleta),
+         ano_coleta >= 1760,
+         ano_coleta <= lubridate::year(Sys.Date()))
+
+# Uma linha por coletor, número de coleta e ano
+cronologia_unica <- cronologia %>%
+  distinct(collector, numero_coleta, ano_coleta) %>%
+  arrange(collector, numero_coleta)
+
+# Calcula a mediana dos anos vizinhos
+calcular_vizinhos <- function(df) {
+  
+  df <- df[order(df$numero_coleta), ]
+  
+  n <- nrow(df)
+  
+  df$ano_vizinhos <- vapply(seq_len(n), function(i) {
+    
+    indices <- seq.int(
+      max(1, i - n_vizinhos),
+      min(n, i + n_vizinhos)
+    )
+    
+    indices <- indices[indices != i]
+    
+    if (length(indices) == 0) {
+      return(NA_real_)
+    }
+    
+    median(df$ano_coleta[indices], na.rm = TRUE)
+    
+  }, numeric(1))
+  
+  df
+}
+
+# Executa separadamente para cada coletor
+grupos <- split(cronologia_unica, cronologia_unica$collector)
+
+grupos <- grupos[vapply(grupos, nrow, integer(1)) >= min_registros]
+
+cronologia_resultado <- dplyr::bind_rows(lapply(grupos, calcular_vizinhos)) %>%
+  mutate(diferenca_anos = abs(ano_coleta - ano_vizinhos))
+
+# Recupera os registros originais suspeitos
+CRONOLOGIA_COLETOR_INCONGRUENTE <- cronologia %>%
+  
+  inner_join(cronologia_resultado %>%
+               
+               filter(!is.na(diferenca_anos),
+                      diferenca_anos >= diferenca_minima) %>%
+               
+               select(collector,
+                      numero_coleta,
+                      ano_coleta,
+                      ano_vizinhos,
+                      diferenca_anos),
+             by = c("collector", "numero_coleta", "ano_coleta")) %>%
+  
+  select(codbarras,
+         numtombo,
+         collector,
+         number,
+         collyy,
+         ano_vizinhos,
+         diferenca_anos,
+         everything()) %>%
+  
+  arrange(desc(diferenca_anos))
+
+
 ### Sem número de coleta
 
 
@@ -517,8 +606,7 @@ ERRO_NA_ALTURA <- herbario_total[c(altura_errada),] %>%
 # Herbário ausente na lista do Index Herbariorum 
 herbarios_origem <- as.data.frame(table(herbario_total$siglacolbotorigem))
 
-index_herbariorum <- read.csv("eparties-herbarium-04222026.csv",
-                              fileEncoding = "UTF-16LE") # Essa versão parece ter vindo com algum erro no encoding, mas esse parâmetro corrige o problema
+index_herbariorum <- read.csv("eparties-herbarium-11302026.csv")
 
 herbario_origem_ausente_IH <- anti_join(herbarios_origem, index_herbariorum,
                                         by = join_by(Var1 == NamOrganisationAcronym))

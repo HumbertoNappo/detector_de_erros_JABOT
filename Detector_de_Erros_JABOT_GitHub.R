@@ -160,6 +160,23 @@ DATA_COLETA_INVALIDA <- herbario_datas[-c(data_col_inv),] %>%
   filter(., is.na(data_coleta) == TRUE)
 
 
+### Data de determinação sem determinador
+
+
+DETERMINACAO_SEM_DETERMINADOR <- herbario_total %>%
+  filter(trimws(sp1) != "",
+         is.na(detby) | trimws(detby) == "",
+         !is.na(detyy) | !is.na(detmm) | !is.na(detdd)) %>%
+  select(codbarras,
+         numtombo,
+         detby,
+         detdd,
+         detmm,
+         detyy,
+         everything())
+
+
+
 ### Ano/dia de coleta posterior ao ano/dia de identificação
 
 
@@ -254,90 +271,144 @@ COLETOR_50_ANOS <- herbario_total %>%
 ### Cronologia do coletor incongruente
 
 # Cronologia incongruente
-min_registros <- 20
-n_vizinhos <- 5
-diferenca_minima <- 5
+# Parâmetros ajustáveis
+min_registros <- 10
+distancia_maxima_numero <- 5
+min_vizinhos <- 3
+diferenca_minima <- 2
 
 # Prepara os dados
 cronologia <- herbario_total %>%
-  filter(!is.na(collector),
-         collector != "",
-         !is.na(number),
-         grepl("^[0-9]+$", as.character(number)),
-         !is.na(collyy)) %>%
-  mutate(numero_coleta = as.numeric(number),
-         ano_coleta = as.numeric(collyy)) %>%
-  filter(!is.na(numero_coleta),
-         !is.na(ano_coleta),
-         ano_coleta >= 1760,
-         ano_coleta <= lubridate::year(Sys.Date()))
+  filter(
+    !is.na(collector),
+    trimws(collector) != "",
+    !is.na(number),
+    grepl("^[0-9]+$", trimws(as.character(number))),
+    !is.na(collyy)
+  ) %>%
+  mutate(
+    numero_coleta = as.numeric(number),
+    ano_coleta = suppressWarnings(as.numeric(collyy))
+  ) %>%
+  filter(
+    !is.na(numero_coleta),
+    !is.na(ano_coleta),
+    ano_coleta >= 1760,
+    ano_coleta <= lubridate::year(Sys.Date())
+  )
 
-# Uma linha por coletor, número de coleta e ano
+# Uma observação por coletor, número e ano
 cronologia_unica <- cronologia %>%
-  distinct(collector, numero_coleta, ano_coleta) %>%
-  arrange(collector, numero_coleta)
+  distinct(collector, numero_coleta, ano_coleta)
 
-# Calcula a mediana dos anos vizinhos
-calcular_vizinhos <- function(df) {
+# Identifica números de coleta associados a anos conflitantes
+numeros_conflitantes <- cronologia_unica %>%
+  group_by(collector, numero_coleta) %>%
+  filter(n_distinct(ano_coleta) > 1) %>%
+  ungroup() %>%
+  distinct(collector, numero_coleta)
+
+# Remove números conflitantes da base de referência
+cronologia_referencia <- cronologia_unica %>%
+  anti_join(
+    numeros_conflitantes,
+    by = c("collector", "numero_coleta")
+  )
+
+# Mantém coletores com quantidade suficiente de coletas
+coletores_elegiveis <- cronologia_referencia %>%
+  count(collector) %>%
+  filter(n >= min_registros) %>%
+  pull(collector)
+
+cronologia_referencia <- cronologia_referencia %>%
+  filter(collector %in% coletores_elegiveis)
+
+# Função que compara cada coleta com números numericamente próximos
+calcular_cronologia <- function(df) {
   
   df <- df[order(df$numero_coleta), ]
   
   n <- nrow(df)
   
-  df$ano_vizinhos <- vapply(seq_len(n), function(i) {
+  df$n_vizinhos <- integer(n)
+  df$ano_vizinhos <- rep(NA_real_, n)
+  
+  for (i in seq_len(n)) {
     
-    indices <- seq.int(
-      max(1, i - n_vizinhos),
-      min(n, i + n_vizinhos)
+    # Diferença numérica entre os números de coleta
+    distancias <- abs(
+      df$numero_coleta - df$numero_coleta[i]
     )
     
-    indices <- indices[indices != i]
+    # Seleciona números próximos, excluindo o próprio número
+    indices <- which(
+      distancias > 0 &
+        distancias <= distancia_maxima_numero
+    )
     
-    if (length(indices) == 0) {
-      return(NA_real_)
-    }
+    df$n_vizinhos[i] <- length(indices)
     
-    median(df$ano_coleta[indices], na.rm = TRUE)
+    # Exige quantidade mínima de vizinhos
+    if (length(indices) < min_vizinhos) next
     
-  }, numeric(1))
+    # Mediana dos anos das coletas próximas
+    df$ano_vizinhos[i] <- median(
+      df$ano_coleta[indices],
+      na.rm = TRUE
+    )
+  }
   
   df
 }
 
-# Executa separadamente para cada coletor
-grupos <- split(cronologia_unica, cronologia_unica$collector)
+# Executa a análise separadamente para cada coletor
+grupos <- split(
+  cronologia_referencia,
+  cronologia_referencia$collector
+)
 
-grupos <- grupos[vapply(grupos, nrow, integer(1)) >= min_registros]
-
-cronologia_resultado <- dplyr::bind_rows(lapply(grupos, calcular_vizinhos)) %>%
-  mutate(diferenca_anos = abs(ano_coleta - ano_vizinhos))
+cronologia_resultado <- dplyr::bind_rows(
+  lapply(grupos, calcular_cronologia)
+) %>%
+  mutate(
+    diferenca_anos = abs(ano_coleta - ano_vizinhos)
+  )
 
 # Recupera os registros originais suspeitos
-CRONOLOGIA_COLETOR_INCONGRUENTE <- cronologia %>%
-  
-  inner_join(cronologia_resultado %>%
-               
-               filter(!is.na(diferenca_anos),
-                      diferenca_anos >= diferenca_minima) %>%
-               
-               select(collector,
-                      numero_coleta,
-                      ano_coleta,
-                      ano_vizinhos,
-                      diferenca_anos),
-             by = c("collector", "numero_coleta", "ano_coleta")) %>%
-  
-  select(codbarras,
-         numtombo,
-         collector,
-         number,
-         collyy,
-         ano_vizinhos,
-         diferenca_anos,
-         everything()) %>%
-  
+CRONOLOGIA_COLETOR_INCOMPATIVEL <- cronologia %>%
+  inner_join(
+    cronologia_resultado %>%
+      filter(
+        !is.na(diferenca_anos),
+        diferenca_anos >= diferenca_minima
+      ) %>%
+      select(
+        collector,
+        numero_coleta,
+        ano_coleta,
+        n_vizinhos,
+        ano_vizinhos,
+        diferenca_anos
+      ),
+    by = c(
+      "collector",
+      "numero_coleta",
+      "ano_coleta"
+    )
+  ) %>%
+  select(
+    codbarras,
+    numtombo,
+    collector,
+    number,
+    collyy,
+    n_vizinhos,
+    ano_vizinhos,
+    diferenca_anos,
+    everything()
+  ) %>%
   arrange(desc(diferenca_anos))
-
 
 ### Sem número de coleta
 
@@ -644,6 +715,46 @@ HERBARIO_DESTINO_AUSENTE_IH <- herbario_total %>%
   ) %>%
   filter(dups != "null") %>%
   select(codbarras, numtombo, dups, everything())
+
+
+
+### Herbário de origem repetido como herbário de destino
+
+
+ORIGEM_IGUAL_DESTINO <- herbario_total %>%
+  filter(
+    !is.na(siglacolbotorigem),
+    trimws(siglacolbotorigem) != "",
+    !is.na(dups),
+    trimws(dups) != "") %>%
+  rowwise() %>%
+  filter(
+    toupper(trimws(siglacolbotorigem)) %in%
+      toupper(trimws(strsplit(dups, ",")[[1]]))
+  ) %>%
+  ungroup() %>%
+  select(codbarras,
+         numtombo,
+         siglacolbotorigem,
+         dups,
+         everything())
+
+### Tipo com identificação incompleta
+
+# Material-tipo sem identificação em nível de espécie
+TIPO_SEM_ESPECIE <- herbario_total %>%
+  filter(!is.na(typestat),
+         trimws(typestat) != "",
+         is.na(sp1) | trimws(sp1) == "") %>%
+  select(codbarras,
+         numtombo,
+         typestat,
+         family,
+         genus,
+         sp1,
+         author1,
+         everything())
+
 
 ### Outras verificações
 
